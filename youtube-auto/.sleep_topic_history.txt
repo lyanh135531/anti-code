@@ -3,3 +3,4 @@ psalm-23
 psalm-121
 peace-be-still
 releasing-anxiety
+psalm-4
