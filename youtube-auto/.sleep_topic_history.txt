@@ -12,3 +12,4 @@ john-14
 proverbs-3
 psalm-139
 isaiah-40
+psalm-34
