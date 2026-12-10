@@ -62,7 +62,7 @@ for d in [
 SHORTS_WIDTH      = 1080
 SHORTS_HEIGHT     = 1920
 SHORTS_FPS        = 24
-SHORTS_MAX_IMAGES = 9        # Đúng 9 ảnh mỗi video
+SHORTS_MAX_IMAGES = 9        # Số cảnh tối đa cho một Short
 FADE_DURATION     = 0.5      # Giây fade chuyển cảnh
 MUSIC_VOLUME      = 0.4     # Âm lượng nhạc nền cho Shorts
 

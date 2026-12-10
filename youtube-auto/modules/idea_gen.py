@@ -99,7 +99,7 @@ Return ONLY a valid JSON object:
   "keywords": ["five focused lowercase search terms"],
   "shorts_hook": "A 6-11 word spoken hook with tension and an open loop",
   "visual_theme": "Faceless distant silhouettes in symbolic semi-abstract oil paintings, thick brushwork, golden-orange sunset haze",
-  "bible_reference": "One specific and contextually accurate Bible reference"
+  "bible_reference": "A single exact English verse reference or contiguous verse range, e.g. Luke 15:20-21"
 }}"""
 
     raw = chat_complete(prompt, system=system, temperature=0.9, json_mode=True)

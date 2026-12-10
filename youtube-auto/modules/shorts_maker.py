@@ -196,299 +196,122 @@ def create_shorts_from_images(
     vtt_path:    str = None,
     music_path:   str | Path = None,
     music_volume: float = 0.15,
+    scene_lines: list[str] | None = None,
+    bible_reference: str | None = None,
 ) -> str:
-    """
-    Tạo Shorts chuyên nghiệp từ ảnh AI.
-    - Hiệu ứng Ken Burns (zoom chậm)
-    - Phụ đề trung tâm, cụm 3-4 từ
-    - Không logo, tập trung thị trường quốc tế (Anh)
-    """
-    try:
-        from moviepy import AudioFileClip, VideoClip, vfx, CompositeAudioClip, afx
-        import numpy as np
-        from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
-    except ImportError as e:
-        raise ImportError(f"Import lỗi khi dựng Shorts từ ảnh: {e}") from e
+    """Render narration-led portrait shots, phrase captions and a ducked score."""
+    from bisect import bisect_right
+    from contextlib import ExitStack
+    from tempfile import TemporaryDirectory
+    import numpy as np
+    from moviepy import AudioFileClip, AudioClip, VideoClip, CompositeAudioClip, concatenate_audioclips, afx
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    from config import FONTS_DIR
+    from modules.subtitle_parser import align_scene_timing, parse_srt_to_phrases
 
-    output_path  = Path(output_path)
-    audio_clip   = AudioFileClip(str(audio_path))
-    total_dur    = min(audio_clip.duration, 59.0)
-    
-    # Tính thời lượng mỗi ảnh
-    n_imgs = len(image_paths)
-    img_dur = total_dur / n_imgs if n_imgs > 0 else 5.0
+    if not image_paths or (scene_lines is not None and len(scene_lines) != len(image_paths)):
+        raise ValueError("Expected one image per spoken scene")
+    phrases = parse_srt_to_phrases(vtt_path)
+    with ExitStack() as stack:
+        voice = stack.enter_context(AudioFileClip(str(audio_path)))
+        duration = min(59.0, voice.duration)
+        if scene_lines is None:
+            starts = [i * duration / len(image_paths) for i in range(len(image_paths))]
+            captions = phrases
+        else:
+            starts, captions = align_scene_timing(scene_lines, phrases)
+            if starts[-1] >= duration or captions[-1].end > duration + 0.10:
+                raise ValueError("Storyboard runs beyond narration duration")
+        soundtrack = voice.subclipped(0, duration)
+        if scene_lines and len(starts) > 1:
+            # Hold the preceding image for a breath before the closing reflection.
+            cut = starts[-1]
+            pause = min(.55, 59.0 - duration)
+            if pause > 0:
+                silence = AudioClip(lambda t: np.zeros(np.shape(t) + (voice.nchannels,)),
+                                    duration=pause, fps=voice.fps)
+                soundtrack = concatenate_audioclips([voice.subclipped(0, cut), silence,
+                                                      voice.subclipped(cut, duration)])
+                for cue in captions:
+                    if cue.start >= cut:
+                        cue.start += pause
+                        cue.end += pause
+                starts[-1] += pause
+                duration += pause
+        ends = starts[1:] + [duration]
+        frames = []
+        for path in image_paths:
+            with Image.open(path) as image:
+                frames.append(ImageOps.fit(image.convert("RGB"), (W, H), method=Image.Resampling.LANCZOS))
 
-    logger.info(f"Dựng Shorts AI: {n_imgs} ảnh | {total_dur:.1f}s")
-
-    # Xử lý Subtitles: Word-by-word timing
-    subtitle_phrases = []
-    if vtt_path and os.path.exists(vtt_path):
-        from modules.subtitle_parser import parse_srt_to_phrases
-        subtitle_phrases = parse_srt_to_phrases(str(vtt_path))
-        logger.info(f"Đã nạp {len(subtitle_phrases)} phrases cho word-by-word subtitle.")
-
-    # Pre-load và scale ảnh (Portrait)
-    # Chúng ta lấy ảnh to hơn 1 chút để có không gian zoom
-    scaled_imgs = []
-    for ip in image_paths:
-        try:
-            img = Image.open(ip).convert("RGB")
-            # Crop center → portrait 
-            target_ratio = W / H
-            src_ratio = img.width / img.height
-            if src_ratio > target_ratio:
-                new_w = int(img.height * target_ratio)
-                off = (img.width - new_w) // 2
-                img = img.crop((off, 0, off + new_w, img.height))
-            else:
-                new_h = int(img.width / target_ratio)
-                off = (img.height - new_h) // 2
-                img = img.crop((0, off, img.width, off + new_h))
-            
-            # Phóng to 20% để lấy chỗ cho Ken Burns
-            img = img.resize((int(W * 1.2), int(H * 1.2)), Image.LANCZOS)
-            scaled_imgs.append(np.array(img))
-        except Exception as e:
-            logger.warning(f"Lỗi load ảnh {ip}: {e}")
-
-    if not scaled_imgs:
-        raise RuntimeError("Không có ảnh hợp lệ")
-
-    directions = ["in", "out"] * (len(scaled_imgs) // 2 + 1)
-
-    def _add_word_highlight_subtitle(pil_img, subtitle_phrases, t, W, H):
-        """
-        Word-by-word highlight subtitle (Modern Highlighted Phrase Style).
-        - Active word: large, yellow (#FFD700), centered in its slot with a thick outline
-        - Inactive words: smaller, white, centered in their slots with a thin outline
-        - All words laid out statically based on active word size (no layout shifts)
-        - Position: upper-center (centered around ~45% height) inside a dark pill background
-        """
-        from modules.subtitle_parser import get_active_word
-        from PIL import ImageFont, ImageDraw, Image as PILImage
-        
-        active = get_active_word(subtitle_phrases, t)
-        if not active:
-            return pil_img
-        
-        word_text, word_idx, phrase_idx = active
-        phrase = subtitle_phrases[phrase_idx]
-        all_words = [w.word.upper() for w in phrase.words]
-        
-        # Fonts
-        from config import FONTS_DIR
-        try:
-            font_large_path = FONTS_DIR / "arialbd.ttf"
-            if font_large_path.exists():
-                font_base = ImageFont.truetype(str(font_large_path), 64)
-                font_active = ImageFont.truetype(str(font_large_path), 78)
-            elif os.name == 'nt' and os.path.exists("C:/Windows/Fonts/arialbd.ttf"):
-                font_base = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 64)
-                font_active = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 78)
-            else:
-                font_base = ImageFont.load_default()
-                font_active = ImageFont.load_default()
-        except Exception:
-            font_base = ImageFont.load_default()
-            font_active = ImageFont.load_default()
-            
-        img = pil_img.convert("RGBA")
-        draw = ImageDraw.Draw(img)
-        
-        # Để layout ổn định và không đè chữ, ta đo kích thước tất cả từ theo font_active (max size)
-        space_w = int(draw.textlength(" ", font=font_active))
-        word_gap = space_w + 10  # Khoảng cách giữa các từ (int)
-        
-        # Đo kích thước từng từ theo cả 2 font (luôn là int để tránh lỗi vị trí)
-        word_sizes_base = []
-        word_sizes_active = []
-        for w in all_words:
-            w_base = int(draw.textlength(w, font=font_base))
-            w_act  = int(draw.textlength(w, font=font_active))
-            bb_base = draw.textbbox((0, 0), w, font=font_base)
-            bb_act  = draw.textbbox((0, 0), w, font=font_active)
-            word_sizes_base.append((w_base,  bb_base[3] - bb_base[1]))
-            word_sizes_active.append((w_act, bb_act[3]  - bb_act[1]))
-            
-        # Chia dòng tự động dựa trên kích thước active để luôn đủ chỗ vẽ
-        max_line_width = W - 160  # Margin 80px mỗi bên
-        lines = []
-        current_line = []
-        current_width = 0
-        
-        for idx, w in enumerate(all_words):
-            ww_act, wh_act = word_sizes_active[idx]
-            if current_line and current_width + word_gap + ww_act > max_line_width:
-                lines.append(current_line)
-                current_line = []
-                current_width = 0
-            
-            if current_line:
-                current_width += word_gap
-            current_line.append((idx, w))
-            current_width += ww_act
-            
-        if current_line:
-            lines.append(current_line)
-            
-        # Tính toán tổng chiều cao và y_start
-        line_spacing = 25
-        total_height = 0
-        line_heights = []
-        for line in lines:
-            lh = max(word_sizes_active[idx][1] for idx, _ in line)
-            line_heights.append(lh)
-            total_height += lh
-        total_height += line_spacing * (len(lines) - 1)
-        
-        y_start = int(H * 0.45) - total_height // 2
-        
-        # Vẽ pill background đen mờ bao quanh toàn bộ text block
-        max_line_w_actual = 0
-        for line in lines:
-            lw = sum(word_sizes_active[idx][0] for idx, _ in line) + word_gap * (len(line) - 1)
-            if lw > max_line_w_actual:
-                max_line_w_actual = lw
-        
-        pill_padding_x = 45
-        pill_padding_y = 35
-        half_lw = int(max_line_w_actual) // 2
-        pill_x1 = W // 2 - half_lw - pill_padding_x
-        pill_y1 = y_start - pill_padding_y
-        pill_x2 = W // 2 + half_lw + pill_padding_x
-        pill_y2 = y_start + total_height + pill_padding_y
-        
-        overlay = PILImage.new("RGBA", img.size, (0, 0, 0, 0))
-        ov_draw = ImageDraw.Draw(overlay)
-        ov_draw.rounded_rectangle(
-            [pill_x1, pill_y1, pill_x2, pill_y2],
-            radius=25,
-            fill=(0, 0, 0, 150) # Semi-transparent black pill
-        )
-        img = PILImage.alpha_composite(img, overlay)
-        draw = ImageDraw.Draw(img)
-        
-        # Vẽ từng từ
-        y_cursor = y_start
-        for line_idx, line in enumerate(lines):
-            line_h = line_heights[line_idx]
-            line_w = sum(word_sizes_active[idx][0] for idx, _ in line) + word_gap * (len(line) - 1)
-            x_cursor = int((W - line_w) // 2)
-            
-            for idx, w_text in line:
-                ww_base, wh_base = word_sizes_base[idx]
-                ww_act, wh_act = word_sizes_active[idx]
-                
-                # Tâm của ô chứa từ này (tính theo kích thước active)
-                cx = x_cursor + ww_act // 2
-                cy = y_cursor + line_h // 2
-                
-                if idx == word_idx:
-                    # Active word: vẽ căn giữa ô bằng font_active
-                    draw_x = int(cx - ww_act / 2)
-                    draw_y = int(cy - wh_act / 2)
-                    
-                    # Viền chữ đen dày cho chữ active
-                    sw = 5
-                    for dx in range(-sw, sw + 1):
-                        for dy in range(-sw, sw + 1):
-                            if dx * dx + dy * dy <= sw * sw:
-                                draw.text((draw_x + dx, draw_y + dy), w_text, font=font_active, fill=(0, 0, 0))
-                    
-                    # Chữ chính màu vàng nổi bật
-                    draw.text((draw_x, draw_y), w_text, font=font_active, fill=(255, 223, 0))
+        font = ImageFont.truetype(str(FONTS_DIR / "arialbd.ttf"), max(12, round(W * .055)))
+        reference_font = font.font_variant(size=max(12, round(W * .037)))
+        caption_starts = [c.start for c in captions]
+        caption_layers = []
+        for cue in captions:
+            layer = Image.new("RGBA", (W, H // 3))
+            draw = ImageDraw.Draw(layer)
+            lines = [""]
+            for word in cue.words:
+                candidate = (lines[-1] + " " + word.word).strip()
+                if lines[-1] and draw.textlength(candidate, font=font) > W * .77:
+                    lines.append(word.word)
                 else:
-                    # Inactive word: vẽ căn giữa ô bằng font_base
-                    draw_x = int(cx - ww_base / 2)
-                    draw_y = int(cy - wh_base / 2)
-                    
-                    # Viền chữ đen mỏng hơn
-                    sw = 3
-                    for dx in range(-sw, sw + 1):
-                        for dy in range(-sw, sw + 1):
-                            if dx * dx + dy * dy <= sw * sw:
-                                draw.text((draw_x + dx, draw_y + dy), w_text, font=font_base, fill=(0, 0, 0))
-                                
-                    # Chữ màu trắng
-                    draw.text((draw_x, draw_y), w_text, font=font_base, fill=(255, 255, 255))
-                
-                # Tiến tới từ tiếp theo (theo kích thước ô active để giữ nguyên khoảng cách)
-                x_cursor += ww_act + word_gap
-            
-            y_cursor += line_h + line_spacing
-        
-        return img.convert("RGB")
+                    lines[-1] = candidate
+            draw.multiline_text((W * .47, layer.height / 2), "\n".join(lines), font=font,
+                                fill="white", stroke_width=max(1, round(W / 420)),
+                                stroke_fill="#211912", anchor="mm", align="center", spacing=5)
+            box = layer.getbbox()
+            caption_layers.append((layer.crop(box), (box[0], round(H * .53) + box[1])))
 
-    def make_frame(t):
-        idx = min(int(t / img_dur), len(scaled_imgs) - 1)
-        arr = scaled_imgs[idx]
-        dir_val = directions[idx]
-
-        # Ken Burns effect logic
-        progress = (t % img_dur) / img_dur
-        if dir_val == "out": progress = 1.0 - progress
-        
-        zoom = 1.0 + 0.15 * progress # Zoom 15%
-        
-        full_h, full_w = arr.shape[:2]
-        crop_w = int(full_w / zoom)
-        crop_h = int(full_h / zoom)
-        
-        # Center crop
-        left = (full_w - crop_w) // 2
-        top  = (full_h - crop_h) // 2
-        
-        crop = arr[top:top+crop_h, left:left+crop_w]
-        pil  = Image.fromarray(crop).resize((W, H), Image.LANCZOS)
-        
-        # Subtitle — word-by-word highlight
-        if subtitle_phrases:
-            pil = _add_word_highlight_subtitle(pil, subtitle_phrases, t, W, H)
-                    
-        return np.array(pil)
-
-    clip = VideoClip(make_frame, duration=total_dur).with_fps(fps)
-    
-    # ── Ghép audio + nhạc nền ──────────────────────────────
-    main_audio = audio_clip.subclipped(0, total_dur)
-    
-    if music_path and os.path.exists(music_path):
-        try:
-            music_clip = AudioFileClip(str(music_path)).with_volume_scaled(music_volume)
-            if music_clip.duration < total_dur:
-                music_clip = music_clip.with_effects([afx.AudioLoop(duration=total_dur)]).subclipped(0, total_dur)
+        def make_frame(t):
+            index = bisect_right(starts, t) - 1
+            frame = frames[index]
+            if index != len(frames) - 1:
+                progress = (t - starts[index]) / (ends[index] - starts[index])
+                inset = .028 * (progress if index % 2 == 0 else 1 - progress)
+                frame = frame.resize((W, H), Image.Resampling.BICUBIC,
+                                     box=(W * inset, H * inset, W * (1-inset), H * (1-inset)))
             else:
-                music_clip = music_clip.subclipped(0, total_dur)
-            final_audio = CompositeAudioClip([main_audio, music_clip])
-            logger.info(f"Đã thêm nhạc nền.")
-        except Exception as e:
-            logger.warning(f"Lỗi nhạc nền: {e}")
-            final_audio = main_audio
-    else:
-        final_audio = main_audio
+                frame = frame.copy()
+                if bible_reference:
+                    ImageDraw.Draw(frame).text((W * .47, H * .77), bible_reference,
+                                               font=reference_font, fill="#fff2d6", anchor="mm",
+                                               stroke_width=max(1, W // 480), stroke_fill="#211912")
+            cue = bisect_right(caption_starts, t) - 1
+            if cue >= 0 and t < captions[cue].end:
+                layer, pos = caption_layers[cue]
+                frame.paste(layer, pos, layer)
+            return np.asarray(frame)
 
-    clip = clip.with_audio(final_audio)
+        if music_path and Path(music_path).is_file():
+            music = stack.enter_context(AudioFileClip(str(music_path)))
+            bed = music.with_effects([afx.AudioLoop(duration=duration)])
+            # A short attack and slow release keep the score steady between syllables.
+            step = .04
+            times = np.arange(0, duration, step)
+            samples = soundtrack.to_soundarray(fps=4000)
+            gains = []
+            level = .35
+            for i in range(len(times)):
+                window = samples[i*160:(i+1)*160]
+                speaking = window.size and np.sqrt(np.mean(window ** 2)) > .012
+                target = .26 if speaking else .70
+                level += (target - level) * (.8 if speaking else .09)
+                gains.append(level * music_volume)
 
-    # Xuất file libx264 chất lượng cao
-    clip.write_videofile(
-        str(output_path),
-        codec         = "libx264",
-        audio_codec   = "aac",
-        bitrate       = "6000k",
-        preset        = "medium",
-        logger        = None
-    )
+            def duck(get_frame, t):
+                gain = np.interp(t, times, gains)
+                return get_frame(t) * (gain if np.ndim(t) == 0 else gain[:, None])
 
-    if music_path and os.path.exists(music_path):
-        try:
-            music_clip.close()
-        except: pass
-
-    try:
-        final_audio.close()
-    except: pass
-
-    clip.close()
-    audio_clip.close()
+            soundtrack = CompositeAudioClip([soundtrack, bed.transform(duck)])
+        clip = stack.enter_context(VideoClip(make_frame, duration=duration).with_fps(fps))
+        with TemporaryDirectory() as temp:
+            mixed_audio = str(Path(temp) / "mix.m4a")
+            soundtrack.write_audiofile(
+                mixed_audio, fps=48000, codec="aac", bitrate="192k", logger=None,
+                ffmpeg_params=["-af", "loudnorm=I=-16:TP=-1.5:LRA=9", "-ar", "48000"],
+            )
+            clip.write_videofile(str(output_path), codec="libx264", audio=mixed_audio,
+                                 audio_codec="copy", bitrate="6000k", preset="medium", logger=None)
     return str(output_path)
-

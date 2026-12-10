@@ -161,3 +161,49 @@ def get_current_phrase(phrases: list[PhraseTiming], t: float) -> PhraseTiming | 
         if phrase.start <= t <= phrase.end:
             return phrase
     return None
+
+def align_scene_timing(scene_lines: list[str], phrases: list[PhraseTiming]) -> tuple[list[float], list[PhraseTiming]]:
+    """Map narration to SRT words even when punctuation or word boundaries differ."""
+    from bisect import bisect_right
+
+    def letters(text: str) -> str:
+        return "".join(c for c in text.casefold() if c.isalnum())
+
+    words = [word for phrase in phrases for word in phrase.words if letters(word.word)]
+    lines = [letters(line) for line in scene_lines]
+    tokens = [letters(word.word) for word in words]
+    if not all(lines) or not words or "".join(lines) != "".join(tokens):
+        raise ValueError("Subtitle text does not match the spoken storyboard")
+    ends = []
+    offset = 0
+    for token in tokens:
+        offset += len(token)
+        ends.append(offset)
+
+    starts, captions = [], []
+    offset = 0
+    first = 0
+    for line in lines:
+        offset += len(line)
+        stop = bisect_right(ends, offset)
+        if stop <= first or ends[stop - 1] != offset:
+            raise ValueError("Scene boundary splits a subtitle word")
+        starts.append(words[first].start)
+        clause = []
+        for index in range(first, stop):
+            word = words[index]
+            clause.append(word)
+            at_break = word.word.rstrip('"”').endswith((",", ".", "!", "?", ";", ":"))
+            if not at_break and index + 1 < stop:
+                continue
+            # Balance long clauses so the last caption is not an orphaned word.
+            groups = (len(clause) + 5) // 6
+            for group in range(groups):
+                part = clause[group * len(clause) // groups:(group + 1) * len(clause) // groups]
+                captions.append(PhraseTiming(part, part[0].start, part[-1].end))
+            clause = []
+        first = stop
+    starts[0] = 0.0
+    if any(b <= a for a, b in zip(starts, starts[1:])):
+        raise ValueError("Scene boundaries overlap in narration")
+    return starts, captions

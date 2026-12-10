@@ -10,9 +10,9 @@
 
   Pipeline (5 bước):
     1. Tạo chủ đề Shorts về Chúa Jesus (AI)
-    2. Tạo script 9 cảnh + SEO metadata (AI)
+    2. Tạo storyboard + SEO metadata (AI)
     3. Tạo giọng đọc (Edge TTS)
-    4. Tạo 9 ảnh bằng Cloudflare FLUX.2 Klein
+    4. Tạo ảnh theo cảnh bằng Cloudflare FLUX.2 Klein
     5. Dựng video dọc 9:16 + upload các nền tảng đã chọn
 ==========================================================
 """
@@ -52,7 +52,6 @@ logger = logging.getLogger("pipeline")
 from config import (
     TARGET_RELIGION, OUTPUT_DIR, MUSIC_DIR,
     TTS_VOICE, TTS_RATE, TTS_PITCH,
-    FADE_DURATION, SHORTS_MAX_IMAGES,
     SHORTS_WIDTH, SHORTS_HEIGHT, SHORTS_FPS, MUSIC_VOLUME,
     CHANNEL_NAME, YOUTUBE_CATEGORY, YOUTUBE_LANGUAGE, YOUTUBE_PRIVACY,
 )
@@ -163,7 +162,7 @@ def run_pipeline(
         return results
 
     # ── BƯỚC 2: Tạo script + SEO ─────────────────────────
-    logger.info("\n[2/5] 📝 Tạo script Shorts (9 cảnh)...")
+    logger.info("\n[2/5] 📝 Tạo storyboard Shorts...")
     try:
         script_data  = generate_shorts_script(topic_config)
         scenes       = script_data["scenes"]
@@ -211,27 +210,21 @@ def run_pipeline(
         return results
 
     # ── BƯỚC 4: Tạo ảnh AI (Cloudflare) ──────────────────
-    logger.info(f"\n[4/5] 🎨 Tạo {SHORTS_MAX_IMAGES} ảnh bằng Cloudflare FLUX.2 Klein...")
+    logger.info(f"\n[4/5] 🎨 Tạo {len(scenes)} ảnh bằng Cloudflare FLUX.2 Klein...")
     try:
         img_dir = OUTPUT_DIR / "images" / video_id
         img_dir.mkdir(parents=True, exist_ok=True)
 
-        # Lấy đúng SHORTS_MAX_IMAGES cảnh đầu tiên
-        selected_scenes = scenes[:SHORTS_MAX_IMAGES]
-        # Nếu AI tạo ít cảnh hơn, lặp lại cảnh đầu để đủ số
-        while len(selected_scenes) < SHORTS_MAX_IMAGES:
-            selected_scenes.append(selected_scenes[0])
-
         image_paths = generate_shorts_images(
-            scenes     = selected_scenes,
+            scenes     = scenes,
             output_dir = img_dir,
             video_id   = video_id,
         )
 
-        if not image_paths:
-            raise RuntimeError("Không tạo được ảnh nào! Kiểm tra Cloudflare credentials và Workers AI quota.")
+        if len(image_paths) != len(scenes):
+            raise RuntimeError("Thiếu ảnh cho storyboard! Kiểm tra Cloudflare credentials và Workers AI quota.")
 
-        logger.info(f"  ✅ Đã tạo {len(image_paths)}/{SHORTS_MAX_IMAGES} ảnh")
+        logger.info(f"  ✅ Đã tạo {len(image_paths)}/{len(scenes)} ảnh")
     except Exception as e:
         logger.error(f"  ❌ Lỗi tạo ảnh: {e}")
         results["errors"].append(f"Images: {e}")
@@ -247,6 +240,8 @@ def run_pipeline(
 
         shorts_path = create_shorts_from_images(
             image_paths  = image_paths,
+            scene_lines  = [scene["text"] for scene in scenes],
+            bible_reference = script_data["bible_reference"],
             audio_path   = audio_path,
             output_path  = shorts_out,
             channel_name = CHANNEL_NAME,

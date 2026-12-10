@@ -10,7 +10,7 @@ import main
 
 
 def scenes():
-    return [{"image_prompt": f"scene {index}"} for index in range(9)]
+    return [{"visual_prompt": f"scene {index}", "text": f"Line {index}."} for index in range(9)]
 
 
 class ShortsPublishingTests(unittest.TestCase):

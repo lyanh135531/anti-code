@@ -34,7 +34,7 @@ Chạy không có `--dry-run`/`--no-upload` sẽ upload ở trạng thái schedu
 giờ US Eastern vào thứ Tư hoặc Chủ nhật gần nhất. Nếu source pack hoặc accuracy gate
 không đạt, pipeline dừng trước TTS, tạo ảnh, render và upload.
 
-Mỗi pipeline tự tạo chủ đề, kịch bản 9 cảnh, SEO, giọng đọc, 9 ảnh dọc và video có phụ đề. `youtube-auto` mặc định chỉ upload/lên lịch trên YouTube; job GitHub Actions và scheduler không đăng Facebook. Muốn đăng Facebook thủ công, dùng `--platform facebook` hoặc `--platform all`.
+Mỗi pipeline tự tạo chủ đề, kịch bản, SEO, giọng đọc, ảnh dọc cho từng cảnh và video có phụ đề. `youtube-auto` mặc định chỉ upload/lên lịch trên YouTube; job GitHub Actions và scheduler không đăng Facebook. Muốn đăng Facebook thủ công, dùng `--platform facebook` hoặc `--platform all`.
 
 ## Kiến trúc AI
 
@@ -48,7 +48,7 @@ Mỗi pipeline tự tạo chủ đề, kịch bản 9 cảnh, SEO, giọng đọ
 
 Gemini được retry trước. Cloudflare text chỉ được gọi nếu Gemini đã thất bại hoặc không được cấu hình. Ảnh luôn dùng Cloudflare; dự án không dùng Pollinations, Pexels hoặc Pixabay.
 
-Riêng `youtube-auto`, prompt nội dung dùng cấu trúc giữ chân 9 cảnh: hook ngắn, mâu thuẫn tăng dần, khám phá từ một đoạn Kinh Thánh, payoff thực tế và câu hỏi bình luận. Metadata tránh testimony giả, fearbait và các tiêu đề hứa quá mức. Prompt ảnh được chuẩn hóa thành tranh sơn dầu bán trừu tượng: nét impasto, nhân vật hoàn toàn không có chi tiết khuôn mặt, bố cục tượng hình và bảng màu vàng cổ–hổ phách–cam cháy như cuối hoàng hôn.
+Shorts Kinh Thánh lấy đoạn văn World English Bible từ bible-api.com rồi viết 4–9 cảnh xoay quanh một khoảnh khắc. Mỗi cảnh có lời đọc và chỉ dẫn tranh sơn dầu riêng. Bộ dựng căn cảnh theo phụ đề của giọng đọc, hiển thị từng cụm từ, hạ nhạc khi có lời và giữ một nhịp nghỉ trước câu suy niệm cuối. Tham chiếu Kinh Thánh xuất hiện ở cảnh kết.
 
 ## Yêu cầu
 
@@ -77,7 +77,7 @@ Gemini là text provider chính. Nếu Gemini hết quota hoặc tạm lỗi, pi
 5. Xác nhận token có quyền `Workers AI - Read` và `Workers AI - Edit`.
 6. Sao chép cả **API Token** và **Account ID** trên màn hình REST API.
 
-Token này được dùng cho text fallback và toàn bộ 9 ảnh. Gói Workers AI Free hiện có hạn mức miễn phí reset hằng ngày; kiểm tra mức sử dụng thực tế trong Workers AI Dashboard.
+Token này được dùng cho text fallback và ảnh cho từng cảnh. Gói Workers AI Free hiện có hạn mức miễn phí reset hằng ngày; kiểm tra mức sử dụng thực tế trong Workers AI Dashboard.
 
 ## 3. Cấu hình môi trường
 
@@ -138,7 +138,7 @@ Trong thư mục pipeline đã chọn:
 python main.py --dry-run
 ```
 
-`--dry-run` vẫn gọi Gemini/Cloudflare, tạo audio, 9 ảnh và render MP4; nó chỉ bỏ bước upload. Kết quả nằm trong:
+`--dry-run` vẫn gọi Gemini/Cloudflare, tạo audio, ảnh và render MP4; nó chỉ bỏ bước upload. Kết quả nằm trong:
 
 ```text
 output/scripts/

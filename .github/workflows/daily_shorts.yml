@@ -6,9 +6,8 @@ concurrency:
   cancel-in-progress: false
 
 on:
-  # schedule:
-  #   # Tạm dừng đăng Shorts tự động để tập trung kéo 4.000 giờ xem bằng video dài
-  #   - cron: "45 6 * * *"
+  schedule:
+    - cron: "45 6 * * *" # 13:45 giờ Việt Nam
   workflow_dispatch:
     # Cho phép chạy thủ công từ tab Actions
     inputs:
